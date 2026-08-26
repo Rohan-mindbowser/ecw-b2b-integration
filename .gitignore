@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+*.log
+
+# Environment — never commit real secrets
+.env
+.env.local
+.env.*.local
