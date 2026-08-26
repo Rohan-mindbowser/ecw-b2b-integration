@@ -51,3 +51,72 @@ describe('getAccessToken (token caching)', () => {
     expect(mockedAxios.post).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('getAccessToken (request shape)', () => {
+  beforeEach(() => {
+    __resetTokenCache();
+    mockedAxios.post.mockResolvedValue({
+      data: { access_token: 'token-abc', token_type: 'Bearer', expires_in: 3600 },
+    });
+  });
+
+  afterEach(() => vi.clearAllMocks());
+
+  /** The form body sent to the token endpoint on the last call. */
+  const sentBody = (): URLSearchParams => mockedAxios.post.mock.calls[0][1] as URLSearchParams;
+
+  it('authenticates with a signed JWT assertion, not a shared secret', async () => {
+    await getAccessToken();
+    const body = sentBody();
+
+    expect(body.get('grant_type')).toBe('client_credentials');
+    expect(body.get('client_assertion_type')).toBe(
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+    );
+    expect(body.get('client_assertion')?.split('.')).toHaveLength(3);
+  });
+
+  it('never sends client_secret or client_id in the body', async () => {
+    await getAccessToken();
+    const body = sentBody();
+
+    expect(body.get('client_secret')).toBeNull();
+    expect(body.get('client_id')).toBeNull();
+  });
+
+  it('requests the configured scope', async () => {
+    await getAccessToken();
+    expect(sentBody().get('scope')).toBe('system/Patient.read');
+  });
+});
+
+describe('getAccessToken (malformed responses)', () => {
+  beforeEach(() => __resetTokenCache());
+  afterEach(() => vi.clearAllMocks());
+
+  it('rejects an HTML error page instead of caching a missing token', async () => {
+    mockedAxios.post.mockResolvedValue({ data: '<html>Under Maintenance</html>' });
+    await expect(getAccessToken()).rejects.toThrow(/no access_token/i);
+  });
+
+  it('does not cache a token when the request fails', async () => {
+    mockedAxios.post.mockRejectedValueOnce(new Error('boom'));
+    await expect(getAccessToken()).rejects.toThrow();
+
+    mockedAxios.post.mockResolvedValue({
+      data: { access_token: 'token-xyz', token_type: 'Bearer', expires_in: 3600 },
+    });
+    await expect(getAccessToken()).resolves.toBe('token-xyz');
+  });
+
+  it('falls back to a safe lifetime when expires_in is missing', async () => {
+    mockedAxios.post.mockResolvedValue({
+      data: { access_token: 'token-abc', token_type: 'Bearer' },
+    });
+    await expect(getAccessToken()).resolves.toBe('token-abc');
+
+    // A NaN expiry would make every call miss the cache and refetch.
+    await getAccessToken();
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+  });
+});
